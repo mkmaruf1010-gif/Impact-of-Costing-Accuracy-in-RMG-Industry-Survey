@@ -1,7 +1,7 @@
+import streamlit as st
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
-import streamlit as st
 
 # Page Config
 st.set_page_config(
@@ -9,6 +9,7 @@ st.set_page_config(
     page_icon="📋",
     layout="wide",
 )
+
 
 # Google Sheets Connection using gspread & secrets with automated key cleaning
 def get_gsheet_client():
@@ -588,4 +589,112 @@ tool_options = {
         "Historical Database of Past Orders & Post-Mortem Variance Benchmarks"
     ),
     "TOOL_BUFFER": (
-        "Standardized Buffer Pricing for Raw Material
+        "Standardized Buffer Pricing for Raw Material & Utility Fluctuations"
+    ),
+}
+
+for key, label in tool_options.items():
+  checkbox_responses[key] = st.checkbox(label, key=key)
+st.divider()
+
+# Dynamic Custom Questions Injection
+if st.session_state.custom_questions:
+  st.subheader("Additional / Custom Questions")
+  for idx, custom_q in enumerate(st.session_state.custom_questions):
+    code = custom_q["code"]
+    text = custom_q["text"]
+    q_type = custom_q.get("type", "Slider (1-5)")
+    widget_key = f"custom_{code}_{idx}"
+
+    if q_type in ("Slider (1-5)", "Slider (0-5)"):
+      slider_opts = [0, 1, 2, 3, 4, 5] if "0-5" in q_type else [1, 2, 3, 4, 5]
+      default_val = 3 if 3 in slider_opts else slider_opts[0]
+      survey_responses[code] = st.select_slider(
+          f"[{code}] {text}",
+          options=slider_opts,
+          value=default_val,
+          key=widget_key,
+      )
+    elif q_type == "Grading Scale (1-5)":
+      survey_responses[code] = st.radio(
+          f"[{code}] {text}",
+          options=[1, 2, 3, 4, 5],
+          index=2,
+          horizontal=True,
+          key=widget_key,
+      )
+    elif q_type == "Checkbox":
+      checkbox_responses[code] = st.checkbox(
+          f"[{code}] {text}",
+          key=widget_key,
+      )
+  st.divider()
+
+# ==========================================
+# SECTION C: QUALITATIVE FEEDBACK & SUBMIT
+# ==========================================
+st.header("SECTION C: Open-Ended / Qualitative Feedback")
+q_challenges = st.text_area(
+    "C1. What are the major challenges you face while preparing pre-costing"
+    " sheets for complex garment styles?"
+)
+q_erp = st.text_area(
+    "C2. How does your factory leverage digital tools (ERP, CAD, IE databases)"
+    " or post-order audits to improve overall cost efficiency?"
+)
+
+submit_button = st.button("Submit Survey Response", type="primary")
+
+# ==========================================
+# DATA SAVING TO GOOGLE SHEETS
+# ==========================================
+if submit_button:
+  response_data = {
+      "Consent": consent,
+      "Factory Type": factory_type,
+      "Position": position,
+      "Experience": experience,
+      "Hub Location": hub_location,
+      "Factory Scale": factory_scale,
+      "Turnover": turnover,
+      "Post-Order Audit": audit_freq,
+      "Avg Cost Variance": avg_variance,
+      **survey_responses,
+      **{k: (1 if v else 0) for k, v in checkbox_responses.items()},
+      "Challenges": q_challenges,
+      "ERP Usage": q_erp,
+  }
+
+  new_df = pd.DataFrame([response_data])
+  if save_data_to_sheet(new_df):
+    st.balloons()
+    st.success(
+        "ধন্যবাদ! আপনার সার্ভে রেসপন্স সফলভাবে গুগল শিটসে সংরক্ষিত হয়েছে।"
+    )
+
+# ==========================================
+# ADMIN DASHBOARD & DATA EXPORT
+# ==========================================
+if st.session_state.is_admin:
+  st.divider()
+  st.header("Admin Dashboard & Data Export")
+
+  df_saved = load_data_from_sheet()
+  if not df_saved.empty:
+    st.metric(label="Total Survey Responses Collected", value=len(df_saved))
+
+    st.subheader("Live Response Data Preview (Google Sheets):")
+    st.dataframe(df_saved, use_container_width=True)
+
+    csv_data = df_saved.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="Download Survey Responses as CSV",
+        data=csv_data,
+        file_name="rmg_costing_survey_responses.csv",
+        mime="text/csv",
+        type="primary",
+    )
+  else:
+    st.warning(
+        "No survey responses recorded yet or unable to connect to Google Sheet."
+    )
