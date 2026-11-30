@@ -1,413 +1,604 @@
 from datetime import datetime, timezone
-from pathlib import Path
+import gspread
+from google.oauth2.service_account import Credentials
 import pandas as pd
 import streamlit as st
 
+# Page Config
 st.set_page_config(
-    page_title="Bangladesh RMG Costing Accuracy Survey",
-    page_icon="🧵",
-    layout="centered",
+    page_title="RMG Costing Accuracy Survey & Admin Portal",
+    page_icon="📋",
+    layout="wide",
 )
 
-LIKERT_OPTIONS = {
-    1: "1 — Strongly Disagree",
-    2: "2 — Disagree",
-    3: "3 — Neutral",
-    4: "4 — Agree",
-    5: "5 — Strongly Agree",
-}
-
-CA_ITEMS = [
-    (
-        "Q11_CA1",
-        "Q11 (CA1): Fabric consumption (GSM, CAD marker efficiency, and shrinkage/wastage allowances) is calculated accurately before quoting FOB prices.",
-    ),
-    (
-        "Q12_CA2",
-        "Q12 (CA2): Standard Allowed Minutes (SAM) and realistic style-specific line efficiency rates are verified with Industrial Engineering (IE) during pre-costing.",
-    ),
-    (
-        "Q13_CA3",
-        "Q13 (CA3): Trims, accessories, packaging, and Minimum Order Quantity (MOQ) surcharges are fully captured in initial cost sheets.",
-    ),
-    (
-        "Q14_CA4",
-        "Q14 (CA4): Factory overheads (utilities, compliance, commercial charges, and financing costs) are systematically allocated rather than guessed.",
-    ),
-    (
-        "Q15_CA5",
-        "Q15 (CA5): Final actual production costs closely match initial pre-order cost estimates.",
-    ),
-]
-
-MP_ITEMS = [
-    (
-        "Q16_MP1",
-        "Q16 (MP1): Accurate pre-costing enables merchandisers to submit competitive FOB quotes within tight buyer turnaround deadlines.",
-    ),
-    (
-        "Q17_MP2",
-        "Q17 (MP2): Data-backed cost breakdowns strengthen merchandisers' positions during open-book costing negotiations with buyers.",
-    ),
-    (
-        "Q18_MP3",
-        "Q18 (MP3): Our factory rarely loses profitable buyer tenders due to arbitrary 'safety buffers' inflating quoted prices.",
-    ),
-    (
-        "Q19_MP4",
-        "Q19 (MP4): Standardized costing templates improve coordination between merchandising, IE, sourcing, and finance teams.",
-    ),
-    (
-        "Q20_MP5",
-        "Q20 (MP5): Accurate pre-costing reduces time wasted on repeated cost revisions and unapproved quote resubmissions.",
-    ),
-]
-
-FP_ITEMS = [
-    (
-        "Q21_FP1",
-        "Q21 (FP1): Accurate pre-order costing consistently protects our targeted net profit margin per order.",
-    ),
-    (
-        "Q22_FP2",
-        "Q22 (FP2): Precise BOM and wastage allowances minimize unbudgeted fabric and trim re-procurement costs.",
-    ),
-    (
-        "Q23_FP3",
-        "Q23 (FP3): Realistic CM and SAM estimates reduce unbudgeted off-day overtime and emergency air-freight penalties.",
-    ),
-    (
-        "Q24_FP4",
-        "Q24 (FP4): Accurate overhead allocation prevents complex or small-batch styles from generating hidden financial losses.",
-    ),
-]
-
-OE_ITEMS = [
-    (
-        "Q25_OE1",
-        "Q25 (OE1): Accurate pre-costing BOM data ensures raw materials arrive on time without causing sewing line stoppages.",
-    ),
-    (
-        "Q26_OE2",
-        "Q26 (OE2): Realistic SAM and learning-curve assumptions prevent severe production bottlenecks and Work-In-Process (WIP) pileups.",
-    ),
-    (
-        "Q27_OE3",
-        "Q27 (OE3): Proper budget allocation for pre-production testing and quality control reduces rework and AQL inspection failures.",
-    ),
-    (
-        "Q28_OE4",
-        "Q28 (OE4): Accurate capacity-aligned costing enables the factory to meet planned production lead times smoothly.",
-    ),
-]
-
-BS_ITEMS = [
-    (
-        "Q29_BS1",
-        "Q29 (BS1): Accurate initial costing prevents us from requesting mid-order price increases or trim downgrades from buyers.",
-    ),
-    (
-        "Q30_BS2",
-        "Q30 (BS2): Reliable costing directly contributes to high On-Time, In-Full (OTIF) shipment performance and buyer trust.",
-    ),
-    (
-        "Q31_BS3",
-        "Q31 (BS3): Consistent costing accuracy helps our factory secure repeat seasonal orders and preferred ('A-tier') vendor status.",
-    ),
-]
+# Spreadsheet URL
+SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/1UnDMS2Ko5XGS8Fu4CugtV1lKhCTNQ8BVKEA5HCGmPFQ/edit"
 
 
-def save_to_google_sheets(row_dict: dict) -> tuple[bool, str]:
-    """Append a survey response row to Google Sheets using st.secrets['gcp_service_account']."""
-    try:
-        if "gcp_service_account" not in st.secrets or "gsheet" not in st.secrets:
-            return False, "Google Sheets secrets not configured."
+# Google Sheets Connection using gspread & st.secrets["connections"]["gsheets"]
+def get_gsheet_client():
+    scope = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
 
-        import gspread
-        from google.oauth2.service_account import Credentials
+    gs_secrets = st.secrets["connections"]["gsheets"]
+    raw_key = gs_secrets["private_key"]
+    formatted_key = raw_key.replace("\\n", "\n") if "\\n" in raw_key else raw_key
 
-        scopes = [
-            "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive",
-        ]
-        creds = Credentials.from_service_account_info(
-            dict(st.secrets["gcp_service_account"]), scopes=scopes
-        )
-        client = gspread.authorize(creds)
-
-        sheet_cfg = st.secrets["gsheet"]
-        spreadsheet_url = sheet_cfg.get("spreadsheet_url", "")
-        spreadsheet_name = sheet_cfg.get("spreadsheet_name", "")
-
-        if spreadsheet_url:
-            spreadsheet = client.open_by_url(spreadsheet_url)
-        elif spreadsheet_name:
-            spreadsheet = client.open(spreadsheet_name)
-        else:
-            return False, "Missing spreadsheet_url or spreadsheet_name in [gsheet] secrets."
-
-        worksheet_name = sheet_cfg.get("worksheet_name", "Responses")
-        try:
-            worksheet = spreadsheet.worksheet(worksheet_name)
-        except gspread.WorksheetNotFound:
-            worksheet = spreadsheet.add_worksheet(
-                title=worksheet_name, rows=1000, cols=len(row_dict) + 5
-            )
-
-        headers = list(row_dict.keys())
-        values = [str(v) if v is not None else "" for v in row_dict.values()]
-
-        existing = worksheet.get_all_values()
-        if not existing:
-            worksheet.append_row(headers, value_input_option="USER_ENTERED")
-        elif existing[0] != headers:
-            worksheet.update("A1", [headers])
-
-        worksheet.append_row(values, value_input_option="USER_ENTERED")
-        return True, "Saved to Google Sheets."
-    except Exception as exc:
-        return False, f"Google Sheets error: {exc}"
-
-
-def save_to_local_csv(row_dict: dict, csv_path: str = "rmg_survey_responses.csv") -> str:
-    path = Path(csv_path)
-    df_new = pd.DataFrame([row_dict])
-    if path.exists():
-        df_new.to_csv(path, mode="a", header=False, index=False)
-    else:
-        df_new.to_csv(path, mode="w", header=True, index=False)
-    return str(path.resolve())
-
-
-def render_likert_group(
-    title: str, subtitle: str, items: list[tuple[str, str]], responses: dict
-):
-    st.subheader(title)
-    st.caption(subtitle)
-    for key, prompt in items:
-        selected_label = st.radio(
-            prompt,
-            options=list(LIKERT_OPTIONS.values()),
-            index=None,
-            key=key,
-        )
-        if selected_label is not None:
-            responses[key] = int(selected_label.split(" — ")[0])
-        else:
-            responses[key] = None
-
-
-def main():
-    st.title("Costing Accuracy in the Bangladesh RMG Industry")
-    st.markdown(
-        "This survey examines how pre-order costing accuracy impacts **apparel merchandising performance**, "
-        "**factory profitability**, **order execution efficiency**, and **buyer satisfaction** in Bangladesh's "
-        "Ready-Made Garment (RMG) sector. All responses are confidential and used solely for research."
-    )
-
-    # Section A: Informed Consent & Screening (Q1-Q2)
-    st.header("Section A: Informed Consent & Screening")
-    q1 = st.radio(
-        "Q1. Informed Consent: Do you voluntarily agree to participate in this research survey?",
-        options=["Yes, I agree to participate", "No, I do not consent"],
-        index=None,
-        key="Q1_Consent",
-    )
-    q2 = st.radio(
-        "Q2. Are you currently working in the export-oriented RMG industry in Bangladesh with direct involvement in merchandising, costing, IE, production planning, finance/cost accounting, or factory operations?",
-        options=["Yes", "No"],
-        index=None,
-        key="Q2_Screening",
-    )
-
-    if q1 == "No, I do not consent" or q2 == "No":
-        st.warning(
-            "Thank you for your time. This survey is intended for consenting practitioners currently "
-            "working in Bangladesh's export-oriented RMG sector."
-        )
-        st.stop()
-
-    if q1 is None or q2 is None:
-        st.info("Please complete **Q1** and **Q2** to unlock the rest of the questionnaire.")
-        st.stop()
-
-    responses = {
-        "Timestamp_UTC": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        "Q1_Consent": q1,
-        "Q2_Screening": q2,
+    creds_dict = {
+        "type": gs_secrets["type"],
+        "project_id": gs_secrets["project_id"],
+        "private_key_id": gs_secrets["private_key_id"],
+        "private_key": formatted_key,
+        "client_email": gs_secrets["client_email"],
+        "client_id": gs_secrets["client_id"],
+        "auth_uri": gs_secrets["auth_uri"],
+        "token_uri": gs_secrets["token_uri"],
+        "auth_provider_x509_cert_url": gs_secrets["auth_provider_x509_cert_url"],
+        "client_x509_cert_url": gs_secrets["client_x509_cert_url"],
+        "universe_domain": gs_secrets.get("universe_domain", "googleapis.com"),
     }
 
-    with st.form("rmg_costing_survey_form", clear_on_submit=False):
-        # Section B: Respondent & Factory Profile (Q3-Q10)
-        st.header("Section B: Respondent & Factory Profile")
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scope)
+    return gspread.authorize(creds)
 
-        responses["Q3_Role"] = st.selectbox(
-            "Q3. What is your primary functional department/role?",
-            options=[
-                "-- Select --",
-                "Apparel Merchandising (Executive / Senior Merchandiser / Manager)",
-                "Industrial Engineering (IE) / Work Study / Production Planning & Control (PPC)",
-                "Finance / Cost Accounting / Commercial",
-                "Factory Operations / Production Management / Top Management",
-                "Fabric, Trims & Accessories Sourcing / Supply Chain",
-            ],
-        )
 
-        responses["Q4_Experience"] = st.selectbox(
-            "Q4. How many years of total experience do you have in the RMG sector?",
-            options=[
-                "-- Select --",
-                "Less than 2 years",
-                "2 – 5 years",
-                "6 – 10 years",
-                "More than 10 years",
-            ],
-        )
+def load_data_from_sheet() -> pd.DataFrame:
+    try:
+        client = get_gsheet_client()
+        sheet = client.open_by_url(SPREADSHEET_URL).sheet1
+        data = sheet.get_all_records()
+        return pd.DataFrame(data)
+    except Exception as e:
+        st.error(f"Error loading data from Google Sheets: {e}")
+        return pd.DataFrame()
 
-        responses["Q5_Location"] = st.selectbox(
-            "Q5. In which primary RMG hub is your factory or corporate office located?",
-            options=[
-                "-- Select --",
-                "Dhaka (Mirpur, Uttara, Tejgaon, Banani, Gulshan, Cantonment)",
-                "Gazipur / Tongi",
-                "Savar / Ashulia / DEPZ",
-                "Narayanganj / BSCIC",
-                "Chattogram / CEPZ",
-                "Other industrial area",
-            ],
-        )
 
-        responses["Q6_Scale"] = st.selectbox(
-            "Q6. What is the production scale of your factory (active sewing lines)?",
-            options=[
-                "-- Select --",
-                "Small (< 10 sewing lines)",
-                "Medium (10 – 25 sewing lines)",
-                "Large (26 – 50 sewing lines)",
-                "Very Large / Vertical Composite (> 50 sewing lines)",
-            ],
-        )
+def save_data_to_sheet(new_row_df: pd.DataFrame) -> bool:
+    try:
+        client = get_gsheet_client()
+        sheet = client.open_by_url(SPREADSHEET_URL).sheet1
 
-        responses["Q7_Product_Category"] = st.selectbox(
-            "Q7. What is your factory's main product category?",
-            options=[
-                "-- Select --",
-                "Knitwear (T-shirts, Polo shirts, Fleece, Activewear)",
-                "Woven Tops & Bottoms (Shirts, Trousers, Formalwear)",
-                "Denim",
-                "Sweater / Flat-Knit",
-                "Outerwear / Technical / Multi-Product",
-            ],
-        )
+        headers = list(new_row_df.columns)
+        existing = sheet.get_all_values()
+        if not existing:
+            sheet.append_row(headers, value_input_option="USER_ENTERED")
+        elif existing[0] != headers:
+            sheet.update("A1", [headers])
 
-        responses["Q8_Costing_System"] = st.selectbox(
-            "Q8. What is the primary system used to prepare pre-order garment cost sheets?",
-            options=[
-                "-- Select --",
-                "Standalone Microsoft Excel / Manual spreadsheets",
-                "Integrated ERP system (e.g., SAP, Oracle, FastReact, WFX, or custom ERP)",
-                "Hybrid workflow (ERP database combined with manual Excel templates)",
-                "Informal / historical rule-of-thumb estimation sheets",
-            ],
-        )
-
-        responses["Q9_Post_Audit_Frequency"] = st.selectbox(
-            "Q9. How frequently does your organization conduct a post-order cost audit comparing pre-costing estimates against actual post-shipment costs?",
-            options=[
-                "-- Select --",
-                "Never",
-                "Rarely (only when major losses occur)",
-                "Occasionally (for selected styles or buyers)",
-                "Regularly (for most or all completed orders)",
-            ],
-        )
-
-        responses["Q10_Cost_Variance"] = st.selectbox(
-            "Q10. On average, what is the typical variance between your pre-order estimated cost and actual post-production cost?",
-            options=[
-                "-- Select --",
-                "Less than 1%",
-                "1% – 3%",
-                "3.1% – 5%",
-                "More than 5%",
-                "Not tracked / Unknown",
-            ],
-        )
-
-        st.divider()
-
-        # Sections C–G (Q11-Q31)
-        likert_scale_note = (
-            "Scale: 1 = Strongly Disagree | 2 = Disagree | 3 = Neutral | 4 = Agree | 5 = Strongly Agree"
-        )
-        render_likert_group(
-            "Section C: Pre-Order Costing Accuracy (CA)", likert_scale_note, CA_ITEMS, responses
-        )
-        st.divider()
-        render_likert_group(
-            "Section D: Apparel Merchandising Performance (MP)", likert_scale_note, MP_ITEMS, responses
-        )
-        st.divider()
-        render_likert_group(
-            "Section E: Factory Profitability & Margin Protection (FP)", likert_scale_note, FP_ITEMS, responses
-        )
-        st.divider()
-        render_likert_group(
-            "Section F: Order Execution Efficiency (OE)", likert_scale_note, OE_ITEMS, responses
-        )
-        st.divider()
-        render_likert_group(
-            "Section G: Buyer Satisfaction & Retention (BS)", likert_scale_note, BS_ITEMS, responses
-        )
-        st.divider()
-
-        # Section H: Diagnostic & Open-Ended Insight (Q32)
-        st.header("Section H: Diagnostic & Open-Ended Insight")
-        responses["Q32_Open_Insight"] = st.text_area(
-            "Q32. Which single improvement in pre-order costing workflows (e.g., ERP integration, mandatory IE-merchandising sign-off, dynamic fabric wastage tracking, or post-order cost audits) would most improve profitability and execution in Bangladesh's RMG factories, and why?",
-            placeholder="Share your practical perspective here (optional)...",
-            height=120,
-        )
-
-        submitted = st.form_submit_button("Submit Survey Response", type="primary")
-
-    if submitted:
-        missing_selects = [
-            k
-            for k, v in responses.items()
-            if k.startswith(
-                ("Q3_", "Q4_", "Q5_", "Q6_", "Q7_", "Q8_", "Q9_", "Q10_")
-            )
-            and v == "-- Select --"
+        raw_values = [
+            val.item() if hasattr(val, "item") else val for val in new_row_df.iloc[0]
         ]
-        likert_prefixes = (
-            "Q11_", "Q12_", "Q13_", "Q14_", "Q15_",
-            "Q16_", "Q17_", "Q18_", "Q19_", "Q20_",
-            "Q21_", "Q22_", "Q23_", "Q24_", "Q25_",
-            "Q26_", "Q27_", "Q28_", "Q29_", "Q30_", "Q31_",
+        row_values = ["" if pd.isna(v) else v for v in raw_values]
+
+        sheet.append_row(row_values, value_input_option="USER_ENTERED")
+        return True
+    except Exception as e:
+        st.error(f"Error saving to Google Sheets: {e}")
+        return False
+
+
+# Session State Initialization
+if "custom_questions" not in st.session_state:
+    st.session_state.custom_questions = []
+
+if "is_admin" not in st.session_state:
+    st.session_state.is_admin = False
+
+LIKERT_LABELS = {
+    1: "1 - Strongly Disagree",
+    2: "2 - Disagree",
+    3: "3 - Neutral",
+    4: "4 - Agree",
+    5: "5 - Strongly Agree",
+}
+
+IMPACT_LABELS = {
+    1: "1 - Very Low Impact / Rarely",
+    2: "2 - Low Impact",
+    3: "3 - Moderate Impact",
+    4: "4 - High Impact",
+    5: "5 - Severe / Critical Impact",
+}
+
+st.title("Impact of Costing Accuracy in RMG Industry Survey")
+st.markdown(
+    "Academic Research Survey on Merchandising Performance, Profitability, Buyer Satisfaction, "
+    "and Order Execution Efficiency in Bangladesh."
+)
+st.divider()
+
+# ==========================================
+# SIDEBAR: ADMIN LOGIN, CODING LEGEND & PANEL
+# ==========================================
+st.sidebar.header("Admin Portal Access")
+
+admin_password_input = st.sidebar.text_input(
+    "Enter Admin Password:", type="password", placeholder="Enter password..."
+)
+ADMIN_SECRET_KEY = "buftAmm"
+
+if admin_password_input == ADMIN_SECRET_KEY:
+    st.session_state.is_admin = True
+    st.sidebar.success("Admin Access Granted!")
+else:
+    if admin_password_input:
+        st.sidebar.error("Incorrect Password!")
+    st.session_state.is_admin = False
+
+# Scale & Coding Legend in Sidebar
+st.sidebar.divider()
+st.sidebar.header("Scale & Coding Legend")
+st.sidebar.markdown(
+    """
+- **Likert Multiple Choice (1-5):**
+  - `1` = Strongly Disagree
+  - `2` = Disagree
+  - `3` = Neutral
+  - `4` = Agree
+  - `5` = Strongly Agree
+- **Impact Grading Choice (1-5):**
+  - `1` = Very Low Impact / Rarely
+  - `2` = Low Impact
+  - `3` = Moderate Impact
+  - `4` = High Impact
+  - `5` = Severe / Critical Impact
+- **Checkbox:**
+  - Checked = `1` (Yes / Active)
+  - Unchecked = `0` (No / Inactive)
+"""
+)
+
+# IF ADMIN IS LOGGED IN, SHOW ADMIN CONTROLS
+if st.session_state.is_admin:
+    st.sidebar.divider()
+    st.sidebar.header("Dynamic Question System")
+
+    with st.sidebar.form("add_question_form", clear_on_submit=True):
+        new_q_code = st.text_input("Question Code (e.g., CA6, MP6):", placeholder="CA6")
+        new_q_text = st.text_area(
+            "Question Statement (English):", placeholder="Enter statement..."
         )
-        missing_likert = [
-            k
-            for k, v in responses.items()
-            if k.startswith(likert_prefixes) and v is None
-        ]
+        new_q_section = st.selectbox(
+            "Select Section:",
+            [
+                "Part 1: Pre-Order Costing Accuracy (CA)",
+                "Part 2: Merchandising Performance (MP)",
+                "Part 3: Factory Profitability & Cost Leakage (FP)",
+                "Part 4: Order Execution & Buyer Satisfaction (OE & BS)",
+                "Part 5: Costing Tools & Strategies (Checkboxes)",
+            ],
+        )
+        new_q_type = st.selectbox(
+            "Select Question Type:",
+            ["Multiple Choice (1-5)", "Grading Scale (1-5)", "Checkbox"],
+        )
+        add_btn = st.form_submit_button("Add Question")
 
-        if missing_selects or missing_likert:
-            st.error(
-                f"Please answer all required questions before submitting. "
-                f"Missing profile items: {len(missing_selects)} | Missing Likert items: {len(missing_likert)}"
+        if add_btn:
+            if new_q_code and new_q_text:
+                st.session_state.custom_questions.append(
+                    {
+                        "code": new_q_code.strip(),
+                        "text": new_q_text.strip(),
+                        "section": new_q_section,
+                        "type": new_q_type,
+                    }
+                )
+                st.sidebar.success(f"Question '{new_q_code}' added successfully!")
+            else:
+                st.sidebar.error("Please fill in both Code and Statement.")
+
+    if st.session_state.custom_questions:
+        st.sidebar.markdown("---")
+        st.sidebar.subheader("Added Custom Questions:")
+        for q in st.session_state.custom_questions:
+            st.sidebar.caption(f"**[{q['code']}]** {q['text']} *({q['type']})*")
+else:
+    st.sidebar.info("Admin features are locked. Enter the correct password above to unlock.")
+
+# ==========================================
+# SIDEBAR FOOTER: DEVELOPER CREDIT
+# ==========================================
+st.sidebar.markdown("---")
+st.sidebar.markdown(
+    """
+    <div style='text-align: center; color: gray; font-size: 13px;'>
+        Developed by <b>Md. Mehedi Khan</b>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ==========================================
+# SECTION A: SCREENING & DEMOGRAPHIC PROFILE
+# ==========================================
+st.header("SECTION A: Screening, Demographic & Factory Profile")
+
+consent = st.radio(
+    "A1. Informed Consent: Participation is voluntary and responses are kept strictly confidential for academic research. Do you agree to participate?",
+    options=["Yes, I agree to participate", "No"],
+    horizontal=True,
+)
+
+if consent == "No":
+    st.warning("Thank you for your time. You have chosen not to participate.")
+    st.stop()
+
+col1, col2 = st.columns(2)
+
+with col1:
+    factory_type = st.selectbox(
+        "A2. Primary Product Category / Factory Type:",
+        [
+            "Knitwear",
+            "Woven Tops & Bottoms",
+            "Denim",
+            "Sweater / Flat-Knit",
+            "Outerwear / Multi-Product",
+            "Buying House",
+        ],
+    )
+    position = st.selectbox(
+        "A3. Your Current Functional Role / Position:",
+        [
+            "Merchandiser / Assistant Merchandiser",
+            "Senior Merchandiser / Merchandising Manager",
+            "Head of Merchandising / Director / GM",
+            "Industrial Engineering (IE) / Work Study / PPC",
+            "Costing, Finance & Commercial Analyst",
+        ],
+    )
+    experience = st.selectbox(
+        "A4. Total Years of Experience in Bangladesh RMG:",
+        ["Less than 2 years", "2 – 5 years", "6 – 10 years", "More than 10 years"],
+    )
+    hub_location = st.selectbox(
+        "A5. Primary Industrial Zone / Location:",
+        [
+            "Dhaka (Mirpur, Uttara, Tejgaon, Banani, Gulshan)",
+            "Gazipur / Tongi",
+            "Savar / Ashulia / DEPZ",
+            "Narayanganj / BSCIC",
+            "Chattogram / CEPZ",
+            "Other",
+        ],
+    )
+
+with col2:
+    factory_scale = st.selectbox(
+        "A6. Factory Scale (Active Sewing Lines):",
+        [
+            "Small (< 10 lines)",
+            "Medium (10 – 25 lines)",
+            "Large (26 – 50 lines)",
+            "Very Large / Vertical Composite (> 50 lines)",
+            "N/A (Buying House)",
+        ],
+    )
+    turnover = st.selectbox(
+        "A7. Annual Export Turnover (USD):",
+        ["Less than $5 Million", "$5M – $15M", "$15M – $30M", "Above $30M"],
+    )
+    audit_freq = st.selectbox(
+        "A8. Frequency of Post-Order Cost Variance Audits (Pre-Cost vs. Actual Cost):",
+        [
+            "Never",
+            "Rarely (only when major losses occur)",
+            "Occasionally (selected styles/buyers)",
+            "Regularly (for all completed orders)",
+        ],
+    )
+    avg_variance = st.selectbox(
+        "A9. Average Variance Between Pre-Order Costing & Actual Post-Production Cost:",
+        ["Less than 1%", "1% – 3%", "3.1% – 5%", "More than 5%", "Not tracked / Unknown"],
+    )
+
+st.divider()
+
+# ==========================================
+# SECTION B: CORE RESEARCH VARIABLES (MULTIPLE CHOICE)
+# ==========================================
+st.header("SECTION B: Core Research Variables")
+
+survey_responses = {}
+checkbox_responses = {}
+
+# PART 1: PRE-ORDER COSTING ACCURACY (CA1 - CA5)
+st.subheader("Part 1: Pre-Order Costing Accuracy & Technical Precision")
+part1_questions = [
+    (
+        "CA1",
+        "Fabric consumption (GSM, CAD marker efficiency, and shrinkage/wastage allowances) is calculated accurately before quoting FOB prices.",
+    ),
+    (
+        "CA2",
+        "Standard Allowed Minutes (SAM) and realistic style-specific line efficiency rates are verified with Industrial Engineering (IE) during pre-costing.",
+    ),
+    (
+        "CA3",
+        "Trims, accessories, packaging, and Minimum Order Quantity (MOQ) surcharges are fully captured in initial cost sheets.",
+    ),
+    (
+        "CA4",
+        "Factory overheads (utilities, compliance, commercial charges, and bank/LC financing costs) are systematically allocated rather than guessed.",
+    ),
+    (
+        "CA5",
+        "Raw material price volatility (yarn, dyes, accessories) and buffer margins are accurately integrated into initial quotations.",
+    ),
+]
+
+for code, text in part1_questions:
+    survey_responses[code] = st.radio(
+        f"[{code}] {text}",
+        options=[1, 2, 3, 4, 5],
+        index=2,
+        format_func=lambda x: LIKERT_LABELS[x],
+        horizontal=True,
+        key=code,
+    )
+st.divider()
+
+# PART 2: APPAREL MERCHANDISING PERFORMANCE (MP1 - MP5)
+st.subheader("Part 2: Apparel Merchandising Performance")
+part2_questions = [
+    (
+        "MP1",
+        "Accurate pre-costing enables merchandisers to submit competitive FOB quotes within tight buyer turnaround deadlines.",
+    ),
+    (
+        "MP2",
+        "Data-backed cost breakdowns strengthen merchandisers' positions during open-book costing negotiations with buyers.",
+    ),
+    (
+        "MP3",
+        "Our factory rarely loses profitable buyer tenders due to arbitrary 'safety buffers' inflating quoted prices.",
+    ),
+    (
+        "MP4",
+        "Standardized costing templates improve coordination between merchandising, IE, sourcing, and finance teams.",
+    ),
+    (
+        "MP5",
+        "Accurate pre-costing reduces time wasted on repeated cost revisions and unapproved quote resubmissions.",
+    ),
+]
+
+for code, text in part2_questions:
+    survey_responses[code] = st.radio(
+        f"[{code}] {text}",
+        options=[1, 2, 3, 4, 5],
+        index=2,
+        format_func=lambda x: LIKERT_LABELS[x],
+        horizontal=True,
+        key=code,
+    )
+st.divider()
+
+# PART 3: FACTORY PROFITABILITY & COST LEAKAGE IMPACT (FP1 - FP4 & IMP1 - IMP4)
+st.subheader("Part 3A: Factory Profitability & Margin Protection")
+part3a_questions = [
+    (
+        "FP1",
+        "Accurate pre-order costing consistently protects our targeted net profit margin per order.",
+    ),
+    (
+        "FP2",
+        "Precise BOM and wastage allowances minimize unbudgeted fabric and trim re-procurement costs.",
+    ),
+    (
+        "FP3",
+        "Realistic CM and SAM estimates reduce unbudgeted off-day overtime and emergency air-freight penalties.",
+    ),
+    (
+        "FP4",
+        "Accurate overhead allocation prevents complex or small-batch styles from generating hidden financial losses.",
+    ),
+]
+
+for code, text in part3a_questions:
+    survey_responses[code] = st.radio(
+        f"[{code}] {text}",
+        options=[1, 2, 3, 4, 5],
+        index=2,
+        format_func=lambda x: LIKERT_LABELS[x],
+        horizontal=True,
+        key=code,
+    )
+
+st.subheader("Part 3B: Severity of Costing Error Impacts")
+grading_questions = [
+    (
+        "IMP1",
+        "Severity of unexpected net profit/margin erosion caused by pre-costing underestimation:",
+    ),
+    (
+        "IMP2",
+        "Severity of delayed raw material procurement and lead-time overruns due to BOM/consumption errors:",
+    ),
+    (
+        "IMP3",
+        "Severity of buyer relationship strain and price dispute claims resulting from costing revisions:",
+    ),
+    (
+        "IMP4",
+        "Frequency/severity of emergency air-shipment penalties incurred due to poor initial time/cost budgeting:",
+    ),
+]
+
+for code, text in grading_questions:
+    survey_responses[code] = st.radio(
+        f"[{code}] {text}",
+        options=[1, 2, 3, 4, 5],
+        index=2,
+        format_func=lambda x: IMPACT_LABELS[x],
+        horizontal=True,
+        key=code,
+    )
+st.divider()
+
+# PART 4: ORDER EXECUTION EFFICIENCY & BUYER SATISFACTION (OE1 - OE4 & BS1 - BS4)
+st.subheader("Part 4: Order Execution Efficiency & Buyer Satisfaction")
+part4_questions = [
+    (
+        "OE1",
+        "Accurate pre-costing BOM data ensures raw materials arrive on time without causing sewing line stoppages.",
+    ),
+    (
+        "OE2",
+        "Realistic SAM and learning-curve assumptions prevent severe production bottlenecks and Work-In-Process (WIP) pileups.",
+    ),
+    (
+        "OE3",
+        "Proper budget allocation for pre-production testing and quality control reduces rework and AQL inspection failures.",
+    ),
+    (
+        "OE4",
+        "Accurate capacity-aligned costing enables the factory to achieve On-Time, In-Full (OTIF) delivery targets consistently.",
+    ),
+    (
+        "BS1",
+        "Accurate initial costing prevents us from requesting mid-order price increases or trim downgrades from buyers.",
+    ),
+    (
+        "BS2",
+        "Transparent and accurate open-costing builds long-term strategic trust with international buyers.",
+    ),
+    (
+        "BS3",
+        "Consistent costing accuracy directly leads to higher repeat seasonal order rates from existing buyers.",
+    ),
+    (
+        "BS4",
+        "Reliable costing discipline helps our factory achieve preferred ('A-tier') strategic vendor status.",
+    ),
+]
+
+for code, text in part4_questions:
+    survey_responses[code] = st.radio(
+        f"[{code}] {text}",
+        options=[1, 2, 3, 4, 5],
+        index=2,
+        format_func=lambda x: LIKERT_LABELS[x],
+        horizontal=True,
+        key=code,
+    )
+st.divider()
+
+# PART 5: CHECKBOX QUESTIONS (Costing Tools & Strategies)
+st.subheader("Part 5: Costing Tools & Strategies Utilized")
+st.write("Select all tools, software, or strategies your factory regularly utilizes:")
+
+tool_options = {
+    "TOOL_EXCEL": "Advanced Excel-based Costing Models & Macros",
+    "TOOL_ERP": "Enterprise Resource Planning (ERP) Software (e.g., SAP, BlueCherry, FastReact, WFX)",
+    "TOOL_CAD": "Automated CAD Marker & Fabric Consumption Calculators",
+    "TOOL_ABC": "Activity-Based Costing (ABC) for Overhead & Complex Style Allocation",
+    "TOOL_HISTORICAL": "Historical Database of Past Orders & Post-Mortem Variance Benchmarks",
+    "TOOL_BUFFER": "Standardized Buffer Pricing for Raw Material & Utility Fluctuations",
+}
+
+for key, label in tool_options.items():
+    checkbox_responses[key] = st.checkbox(label, key=key)
+st.divider()
+
+# Dynamic Custom Questions Injection
+if st.session_state.custom_questions:
+    st.subheader("Additional / Custom Questions")
+    for idx, custom_q in enumerate(st.session_state.custom_questions):
+        code = custom_q["code"]
+        text = custom_q["text"]
+        q_type = custom_q.get("type", "Multiple Choice (1-5)")
+        widget_key = f"custom_{code}_{idx}"
+
+        if q_type in ("Multiple Choice (1-5)", "Slider (1-5)", "Slider (0-5)"):
+            survey_responses[code] = st.radio(
+                f"[{code}] {text}",
+                options=[1, 2, 3, 4, 5],
+                index=2,
+                format_func=lambda x: LIKERT_LABELS[x],
+                horizontal=True,
+                key=widget_key,
             )
-            st.stop()
+        elif q_type == "Grading Scale (1-5)":
+            survey_responses[code] = st.radio(
+                f"[{code}] {text}",
+                options=[1, 2, 3, 4, 5],
+                index=2,
+                format_func=lambda x: IMPACT_LABELS[x],
+                horizontal=True,
+                key=widget_key,
+            )
+        elif q_type == "Checkbox":
+            checkbox_responses[code] = st.checkbox(
+                f"[{code}] {text}",
+                key=widget_key,
+            )
+    st.divider()
 
-        gs_ok, gs_msg = save_to_google_sheets(responses)
-        csv_path = save_to_local_csv(responses)
+# ==========================================
+# SECTION C: QUALITATIVE FEEDBACK & SUBMIT
+# ==========================================
+st.header("SECTION C: Open-Ended / Qualitative Feedback")
+q_challenges = st.text_area(
+    "C1. What are the major challenges you face while preparing pre-costing sheets for complex garment styles?"
+)
+q_erp = st.text_area(
+    "C2. How does your factory leverage digital tools (ERP, CAD, IE databases) or post-order audits to improve overall cost efficiency?"
+)
 
-        if gs_ok:
-            st.success("Thank you! Your response has been recorded in Google Sheets.")
-        else:
-            st.success(f"Thank you! Your response has been saved locally ({csv_path}).")
-            st.caption(gs_msg)
+submit_button = st.button("Submit Survey Response", type="primary")
 
+# ==========================================
+# DATA SAVING TO GOOGLE SHEETS
+# ==========================================
+if submit_button:
+    response_data = {
+        "Timestamp_UTC": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "Consent": consent,
+        "Factory Type": factory_type,
+        "Position": position,
+        "Experience": experience,
+        "Hub Location": hub_location,
+        "Factory Scale": factory_scale,
+        "Turnover": turnover,
+        "Post-Order Audit": audit_freq,
+        "Avg Cost Variance": avg_variance,
+        **survey_responses,
+        **{k: (1 if v else 0) for k, v in checkbox_responses.items()},
+        "Challenges": q_challenges,
+        "ERP Usage": q_erp,
+    }
 
-if __name__ == "__main__":
-    main()
+    new_df = pd.DataFrame([response_data])
+    with st.spinner("Saving survey response to Google Sheets..."):
+        if save_data_to_sheet(new_df):
+            st.balloons()
+            st.success("ধন্যবাদ! আপনার সার্ভে রেসপন্স সফলভাবে গুগল শিটসে সংরক্ষিত হয়েছে।")
+
+# ==========================================
+# ADMIN DASHBOARD & DATA EXPORT
+# ==========================================
+if st.session_state.is_admin:
+    st.divider()
+    st.header("Admin Dashboard & Data Export")
+
+    df_saved = load_data_from_sheet()
+    if not df_saved.empty:
+        st.metric(label="Total Survey Responses Collected", value=len(df_saved))
+
+        st.subheader("Live Response Data Preview (Google Sheets):")
+        st.dataframe(df_saved, use_container_width=True)
+
+        csv_data = df_saved.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="Download Survey Responses as CSV",
+            data=csv_data,
+            file_name="rmg_costing_survey_responses.csv",
+            mime="text/csv",
+            type="primary",
+        )
+    else:
+        st.warning("No survey responses recorded yet or unable to connect to Google Sheet.")
