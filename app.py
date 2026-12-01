@@ -314,7 +314,7 @@ part1_questions = [
     ),
     (
         "CA2",
-        "Standard Allowed Minutes (SAM) and realistic style-specific line efficiency rates are verified with Industrial Engineering (IE) during pre-costing.",
+        "Standard Allocated  Minutes (SAM) and realistic style-specific line efficiency rates are verified with Industrial Engineering (IE) during pre-costing.",
     ),
     (
         "CA3",
@@ -327,6 +327,10 @@ part1_questions = [
     (
         "CA5",
         "Raw material price volatility (yarn, dyes, accessories) and buffer margins are accurately integrated into initial quotations.",
+    ),
+     (
+        "CA6",
+        "Minimum Order Quantity (MOQ) surcharges are fully captured in initial cost sheets.",
     ),
 ]
 
